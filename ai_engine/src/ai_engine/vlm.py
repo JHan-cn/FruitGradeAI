@@ -5,6 +5,7 @@
 2. VLM_FALLBACK=true 且配置 DASHSCOPE_API_KEY：作为主检测器（YOLO/OpenCV）的兜底，
    主检测器一个目标都没检出时由 detector.VLMBackedDetector 调用本类识别品种。
 
+
 可识别品种清单由 shared.constants.DEFAULT_FRUITS 生成，新增品种无需改本文件。
 """
 
