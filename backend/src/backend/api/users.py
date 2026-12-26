@@ -1,4 +1,4 @@
-"""用户与角色接口（仅管理员可维护）。"""
+"""用户与角色接口（仅管理员可维护，管理员角色仅超级管理员可分配）。"""
 
 from __future__ import annotations
 
@@ -9,11 +9,43 @@ from sqlalchemy.orm import Session
 from backend.db import get_db
 from backend.models import Role, User, UserRole
 from backend.schemas import UserCreate, UserOut, UserUpdate
-from backend.security import get_current_user, get_user_roles, hash_password, require_roles
-from shared.exceptions import BizError, NotFoundError
+from backend.security import get_user_roles, hash_password, require_roles
+from shared.exceptions import BizError, ForbiddenError, NotFoundError
 from shared.schemas import ok, page
 
 router = APIRouter(prefix="/users", tags=["用户管理"])
+
+# 管理员级角色：只有超级管理员能分配或撤销，也只有超级管理员能改动这类账号
+PRIVILEGED_ROLES = {"SUPER_ADMIN", "ADMIN"}
+
+
+def _is_super_admin(db: Session, user: User) -> bool:
+    return "SUPER_ADMIN" in get_user_roles(db, user.id)
+
+
+def _validate_role_codes(db: Session, role_codes: list[str]) -> set[str]:
+    codes = {code for code in (role_codes or []) if code}
+    if not codes:
+        raise BizError("至少需要为账号分配一个角色")
+    known = {role.role_code for role in db.scalars(select(Role)).all()}
+    invalid = sorted(codes - known)
+    if invalid:
+        raise BizError(f"无效的角色编码：{', '.join(invalid)}")
+    return codes
+
+
+def _assert_can_manage_target(db: Session, current: User, target_roles: set[str]) -> None:
+    """ADMIN 不能改动超级管理员账号（含改资料、禁用、删除、改角色）。"""
+    if "SUPER_ADMIN" in target_roles and not _is_super_admin(db, current):
+        raise ForbiddenError("仅超级管理员可操作超级管理员账号")
+
+
+def _assert_role_change_allowed(db: Session, current: User, target_roles: set[str], requested: set[str]) -> None:
+    """非超级管理员不得授予或撤销 SUPER_ADMIN/ADMIN；角色未变时放行（便于编辑自身资料）。"""
+    if _is_super_admin(db, current) or requested == target_roles:
+        return
+    if (target_roles | requested) & PRIVILEGED_ROLES:
+        raise ForbiddenError("仅超级管理员可分配或撤销管理员角色")
 
 
 @router.get("", summary="用户列表")
@@ -42,10 +74,12 @@ def list_users(
 def create_user(
     payload: UserCreate,
     db: Session = Depends(get_db),
-    _: User = Depends(require_roles("SUPER_ADMIN", "ADMIN")),
+    current: User = Depends(require_roles("SUPER_ADMIN", "ADMIN")),
 ):
     if db.scalar(select(User).where(User.username == payload.username)):
         raise BizError("用户名已存在")
+    requested = _validate_role_codes(db, payload.role_codes)
+    _assert_role_change_allowed(db, current, set(), requested)
     user = User(
         username=payload.username,
         password_hash=hash_password(payload.password),
@@ -55,7 +89,7 @@ def create_user(
     )
     db.add(user)
     db.flush()
-    _bind_roles(db, user.id, payload.role_codes)
+    _bind_roles(db, user.id, requested)
     db.commit()
     return ok(UserOut.model_validate(user).model_dump(), "创建成功")
 
@@ -70,15 +104,19 @@ def update_user(
     user = db.get(User, user_id)
     if user is None:
         raise NotFoundError("用户不存在")
+    target_roles = set(get_user_roles(db, user.id))
+    _assert_can_manage_target(db, current, target_roles)
     for field in ("real_name", "email", "phone", "status"):
         value = getattr(payload, field)
         if value is not None:
             setattr(user, field, value)
     if payload.role_codes is not None:
-        if user.id == current.id and "SUPER_ADMIN" not in payload.role_codes:
+        requested = _validate_role_codes(db, payload.role_codes)
+        _assert_role_change_allowed(db, current, target_roles, requested)
+        if user.id == current.id and "SUPER_ADMIN" in target_roles and "SUPER_ADMIN" not in requested:
             raise BizError("不能移除自己的超级管理员角色")
         db.query(UserRole).filter(UserRole.user_id == user.id).delete()
-        _bind_roles(db, user.id, payload.role_codes)
+        _bind_roles(db, user.id, requested)
     db.commit()
     return ok(UserOut.model_validate(user).model_dump(), "更新成功")
 
@@ -94,19 +132,30 @@ def delete_user(
     user = db.get(User, user_id)
     if user is None:
         raise NotFoundError("用户不存在")
+    target_roles = set(get_user_roles(db, user.id))
+    _assert_can_manage_target(db, current, target_roles)
+    if "SUPER_ADMIN" in target_roles:
+        super_count = db.scalar(
+            select(func.count())
+            .select_from(UserRole)
+            .join(Role, Role.id == UserRole.role_id)
+            .where(Role.role_code == "SUPER_ADMIN")
+        ) or 0
+        if super_count <= 1:
+            raise BizError("系统至少需要保留一个超级管理员")
     db.delete(user)
     db.commit()
     return ok(None, "已删除")
 
 
 @router.get("/roles", summary="角色列表")
-def list_roles(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+def list_roles(db: Session = Depends(get_db), _: User = Depends(require_roles("SUPER_ADMIN", "ADMIN"))):
     roles = db.scalars(select(Role).order_by(Role.id)).all()
     return ok([{"role_code": r.role_code, "role_name": r.role_name} for r in roles])
 
 
-def _bind_roles(db: Session, user_id: int, role_codes: list[str]) -> None:
-    for code in role_codes or []:
+def _bind_roles(db: Session, user_id: int, role_codes: set[str]) -> None:
+    for code in role_codes:
         role = db.scalar(select(Role).where(Role.role_code == code))
         if role:
             db.add(UserRole(user_id=user_id, role_id=role.id))

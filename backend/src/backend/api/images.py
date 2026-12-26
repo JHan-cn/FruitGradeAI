@@ -15,13 +15,15 @@ from sqlalchemy.orm import Session
 from backend.db import get_db
 from backend.models import DetectionResult, DetectionTask, ImageRecord, User
 from backend.schemas import ImageOut
-from backend.security import get_current_user
+from backend.security import ensure_owner_or_admin, require_permission
 from backend.storage import get_storage
 from shared.constants import ALLOWED_IMAGE_EXT, ALLOWED_IMAGE_TYPES, MAX_IMAGE_SIZE_MB
 from shared.exceptions import NotFoundError, ValidationError
 from shared.schemas import ok, page
 
 router = APIRouter(prefix="/images", tags=["图片管理"])
+
+UPLOAD_CHUNK_SIZE = 1024 * 1024
 
 
 def _check_file(name: str, content_type: str | None, size: int) -> None:
@@ -32,6 +34,22 @@ def _check_file(name: str, content_type: str | None, size: int) -> None:
         raise ValidationError(f"不支持的 MIME 类型：{content_type}")
     if size > MAX_IMAGE_SIZE_MB * 1024 * 1024:
         raise ValidationError(f"图片超过 {MAX_IMAGE_SIZE_MB}MB 限制")
+
+
+async def read_upload_limited(file: UploadFile) -> bytes:
+    """分块读取上传内容，超过大小上限立即中止，避免把整文件一次性读进内存。"""
+    limit = MAX_IMAGE_SIZE_MB * 1024 * 1024
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = await file.read(UPLOAD_CHUNK_SIZE)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > limit:
+            raise ValidationError(f"图片超过 {MAX_IMAGE_SIZE_MB}MB 限制")
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 def save_upload(
@@ -97,9 +115,9 @@ async def upload_image(
     file: UploadFile = File(...),
     source: str = Form("upload"),
     db: Session = Depends(get_db),
-    current: User = Depends(get_current_user),
+    current: User = Depends(require_permission("detection:create")),
 ):
-    data = await file.read()
+    data = await read_upload_limited(file)
     record, duplicate = save_upload(db, data, file.filename or "upload.jpg", file.content_type, source, current.id)
     return ok(
         {"image": ImageOut.model_validate(record).model_dump(), "duplicate": duplicate},
@@ -113,7 +131,7 @@ def list_images(
     page_size: int = Query(12, ge=1, le=100),
     source: str | None = None,
     db: Session = Depends(get_db),
-    _: User = Depends(get_current_user),
+    _: User = Depends(require_permission("detection:view")),
 ):
     stmt = select(ImageRecord)
     if source:
@@ -126,7 +144,7 @@ def list_images(
 
 
 @router.get("/{image_id}", summary="图片详情")
-def get_image(image_id: int, db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+def get_image(image_id: int, db: Session = Depends(get_db), _: User = Depends(require_permission("detection:view"))):
     record = db.get(ImageRecord, image_id)
     if record is None:
         raise NotFoundError("图片不存在")
@@ -134,10 +152,16 @@ def get_image(image_id: int, db: Session = Depends(get_db), _: User = Depends(ge
 
 
 @router.delete("/{image_id}", summary="删除图片")
-def delete_image(image_id: int, db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+def delete_image(
+    image_id: int,
+    db: Session = Depends(get_db),
+    current: User = Depends(require_permission("detection:create")),
+):
     record = db.get(ImageRecord, image_id)
     if record is None:
         raise NotFoundError("图片不存在")
+    # 只能删自己上传的图片；管理员可删任意图片
+    ensure_owner_or_admin(db, current, record.upload_user_id, "图片")
     get_storage().delete(record.storage_path)
     db.delete(record)
     db.commit()

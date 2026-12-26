@@ -31,11 +31,11 @@
     <el-card shadow="never" style="margin-bottom: 14px">
       <div class="images">
         <figure v-if="task?.image_url">
-          <img :src="task.image_url" alt="原图" />
+          <img :src="authFileUrl(task.image_url)" alt="原图" />
           <figcaption>原图</figcaption>
         </figure>
         <figure v-if="annotated">
-          <img :src="annotated" alt="标注图" />
+          <img :src="authFileUrl(annotated)" alt="标注图" />
           <figcaption>分级标注</figcaption>
         </figure>
       </div>
@@ -101,7 +101,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { api } from '../api'
+import { api, authFileUrl } from '../api'
 
 const route = useRoute()
 const task = ref(null)

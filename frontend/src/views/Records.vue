@@ -21,8 +21,8 @@
         <template #default="{ row }">
           <el-image
             v-if="row.image_url"
-            :src="row.image_url"
-            :preview-src-list="[row.image_url]"
+            :src="authFileUrl(row.image_url)"
+            :preview-src-list="[authFileUrl(row.image_url)]"
             fit="cover"
             style="width: 52px; height: 40px; border-radius: 4px"
             preview-teleported
@@ -77,7 +77,7 @@
 import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { api } from '../api'
+import { api, authFileUrl } from '../api'
 
 const router = useRouter()
 const rows = ref([])

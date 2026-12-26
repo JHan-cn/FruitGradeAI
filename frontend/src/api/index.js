@@ -33,6 +33,20 @@ http.interceptors.response.use(
   }
 )
 
+/**
+ * 给站内上传文件 URL 拼接登录令牌：后端 /static/uploads 已改为鉴权下载，
+ * 而浏览器 <img> 无法携带 Authorization 请求头，只能通过查询参数传 token。
+ * 外部完整 URL（如历史对象存储直链）、blob:、data: 保持原样。
+ */
+export function authFileUrl(url) {
+  if (!url) return ''
+  if (/^(https?:)?\/\//i.test(url) || url.startsWith('blob:') || url.startsWith('data:')) return url
+  const token = localStorage.getItem('token')
+  if (!token) return url
+  const sep = url.includes('?') ? '&' : '?'
+  return `${url}${sep}token=${encodeURIComponent(token)}`
+}
+
 export const api = {
   // 认证
   login: (data) => http.post('/auth/login', data),

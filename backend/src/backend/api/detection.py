@@ -11,7 +11,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Query, Uplo
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from backend.api.images import save_upload
+from backend.api.images import read_upload_limited, save_upload
 from backend.config import settings
 from backend.db import get_db
 from backend.models import (
@@ -24,7 +24,7 @@ from backend.models import (
     User,
 )
 from backend.schemas import DetectionCreateRequest, ResultOut, TaskOut
-from backend.security import get_current_user, require_roles
+from backend.security import ensure_owner_or_admin, require_permission, require_roles
 from backend.services.task_runner import dispatch_task, run_task
 from shared.constants import DEFAULT_GRADE_THRESHOLDS, DEFAULT_GRADING_WEIGHTS
 from shared.exceptions import BizError, NotFoundError
@@ -73,7 +73,7 @@ def create_task(
     payload: DetectionCreateRequest,
     background: BackgroundTasks,
     db: Session = Depends(get_db),
-    current: User = Depends(get_current_user),
+    current: User = Depends(require_permission("detection:create")),
 ):
     image = db.get(ImageRecord, payload.image_id)
     if image is None:
@@ -106,7 +106,7 @@ def list_tasks(
     keyword: str | None = None,
     task_type: str | None = None,
     db: Session = Depends(get_db),
-    _: User = Depends(get_current_user),
+    _: User = Depends(require_permission("detection:view")),
 ):
     stmt = select(DetectionTask)
     if status:
@@ -125,7 +125,7 @@ def list_tasks(
 
 
 @router.get("/tasks/{task_id}", summary="任务详情与结果")
-def get_task(task_id: int, db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+def get_task(task_id: int, db: Session = Depends(get_db), _: User = Depends(require_permission("detection:view"))):
     task = db.get(DetectionTask, task_id)
     if task is None:
         raise NotFoundError("任务不存在")
@@ -135,7 +135,7 @@ def get_task(task_id: int, db: Session = Depends(get_db), _: User = Depends(get_
 
 
 @router.get("/tasks/{task_id}/results", summary="任务结果列表")
-def get_results(task_id: int, db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+def get_results(task_id: int, db: Session = Depends(get_db), _: User = Depends(require_permission("detection:view"))):
     task = db.get(DetectionTask, task_id)
     if task is None:
         raise NotFoundError("任务不存在")
@@ -147,11 +147,13 @@ def retry_task(
     task_id: int,
     background: BackgroundTasks,
     db: Session = Depends(get_db),
-    _: User = Depends(get_current_user),
+    current: User = Depends(require_permission("detection:create")),
 ):
     task = db.get(DetectionTask, task_id)
     if task is None:
         raise NotFoundError("任务不存在")
+    # 只能重试自己的任务；管理员可操作任意任务
+    ensure_owner_or_admin(db, current, task.user_id, "检测任务")
     if task.status == "PROCESSING":
         raise BizError("任务正在执行中，请稍后再试")
     task.status = "PENDING"
@@ -253,10 +255,16 @@ def adopt_unregistered(
 
 
 @router.delete("/tasks/{task_id}", summary="取消/删除任务")
-def cancel_task(task_id: int, db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+def cancel_task(
+    task_id: int,
+    db: Session = Depends(get_db),
+    current: User = Depends(require_permission("detection:create")),
+):
     task = db.get(DetectionTask, task_id)
     if task is None:
         raise NotFoundError("任务不存在")
+    # 只能取消/删除自己的任务；管理员可操作任意任务
+    ensure_owner_or_admin(db, current, task.user_id, "检测任务")
     if task.status == "PROCESSING":
         task.status = "CANCELLED"
         db.commit()
@@ -272,9 +280,9 @@ async def quick_detect(
     source: str = Form("camera"),
     fruit_id: int | None = Form(None),
     db: Session = Depends(get_db),
-    current: User = Depends(get_current_user),
+    current: User = Depends(require_permission("detection:create")),
 ):
-    data = await file.read()
+    data = await read_upload_limited(file)
     record, duplicate = save_upload(
         db, data, file.filename or "camera.jpg", file.content_type, source, current.id
     )

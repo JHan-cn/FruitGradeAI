@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from backend.db import get_db
 from backend.models import DetectionResult, DetectionTask, ImageRecord, ModelInferenceLog, User
-from backend.security import get_current_user
+from backend.security import require_permission
 from shared.schemas import ok
 
 router = APIRouter(prefix="/statistics", tags=["统计分析"])
@@ -20,7 +20,7 @@ router = APIRouter(prefix="/statistics", tags=["统计分析"])
 def overview(
     days: int = Query(7, ge=1, le=90),
     db: Session = Depends(get_db),
-    _: User = Depends(get_current_user),
+    _: User = Depends(require_permission("statistics:view", "dashboard:view")),
 ):
     total_images = db.scalar(select(func.count()).select_from(ImageRecord)) or 0
     total_tasks = db.scalar(select(func.count()).select_from(DetectionTask)) or 0
@@ -89,7 +89,11 @@ def overview(
 
 
 @router.get("/daily", summary="日检测量趋势")
-def daily(days: int = Query(14, ge=1, le=90), db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+def daily(
+    days: int = Query(14, ge=1, le=90),
+    db: Session = Depends(get_db),
+    _: User = Depends(require_permission("statistics:view", "dashboard:view")),
+):
     since = (datetime.now(timezone.utc) - timedelta(days=days - 1)).replace(
         hour=0, minute=0, second=0, microsecond=0
     )
@@ -110,7 +114,10 @@ def daily(days: int = Query(14, ge=1, le=90), db: Session = Depends(get_db), _: 
 
 
 @router.get("/grades", summary="等级分布")
-def grades(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+def grades(
+    db: Session = Depends(get_db),
+    _: User = Depends(require_permission("statistics:view", "dashboard:view")),
+):
     rows = db.execute(select(DetectionResult.grade, func.count()).group_by(DetectionResult.grade)).all()
     total = sum(int(c) for _, c in rows) or 1
     return ok(

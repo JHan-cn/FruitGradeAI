@@ -84,6 +84,71 @@ function formatTime(value) {
   return new Date(value).toLocaleString('zh-CN', { hour12: false })
 }
 
+// 品种分布配色：每个品种一个稳定、互不重复的颜色
+// 1) 内置品种用语义色（果色），同一品种在任意排序/刷新下颜色不变
+// 2) 库外推测或新采纳的品种按名称哈希在备用色板取色，撞色时顺延取未用色
+const FRUIT_COLOR_MAP = {
+  苹果: '#e05a5a', 橙子: '#f08c2e', 香蕉: '#e6c229', 梨: '#a8c256',
+  山楂: '#d1495b', 枇杷: '#e9a94a', 橘子: '#f5a623', 柚子: '#d4c95a',
+  柠檬: '#f2d541', 葡萄柚: '#ef6f6c', 金桔: '#f5b942', 葡萄: '#8b5cf6',
+  草莓: '#ef476f', 蓝莓: '#3b6fd4', 树莓: '#c026a0', 桑葚: '#6b3fa0',
+  猕猴桃: '#7ab648', 石榴: '#c2255c', 杨梅: '#9e2a5b', 无花果: '#a35f9e',
+  柿子: '#e07b39', 桃: '#f7b0c0', 油桃: '#f6895e', 李子: '#7a5bb5',
+  杏: '#f0bd5a', 樱桃: '#c9184a', 枣: '#a04b3f', 西瓜: '#e64560',
+  甜瓜: '#c9c05a', 哈密瓜: '#e59a3c', 芒果: '#ffca3a', 菠萝: '#c98a2a',
+  荔枝: '#e5637e', 龙眼: '#b08d6a', 火龙果: '#e04f9a', 榴莲: '#b8a24a',
+  山竹: '#8a4a72', 木瓜: '#f08a4b', 椰子: '#9c7a5f', 百香果: '#9b59b6',
+  番石榴: '#8fc06a', 菠萝蜜: '#b8b03a', 牛油果: '#6b8e4a', 杨桃: '#c9d95a',
+  蛇皮果: '#a1665e', 人参果: '#d9c05f'
+}
+const FALLBACK_COLORS = [
+  '#4e79a7', '#59a14f', '#b07aa1', '#ff9d9a', '#76b7b2', '#edc948',
+  '#e15759', '#9c755f', '#5b8ff9', '#61c0bf', '#b37feb', '#f6bd16',
+  '#38761d', '#2f6db3', '#c27ba0', '#a6761d', '#1f9e89', '#d45087'
+]
+const UNKNOWN_FRUIT_COLOR = '#c2cbd4'
+// 两个颜色在该距离内视为“看起来太像”，后者需改用备用色
+const FRUIT_COLOR_MIN_DIST = 52
+
+function hexToRgb(hex) {
+  return [parseInt(hex.slice(1, 3), 16), parseInt(hex.slice(3, 5), 16), parseInt(hex.slice(5, 7), 16)]
+}
+function colorDistance(c1, c2) {
+  const [r1, g1, b1] = hexToRgb(c1)
+  const [r2, g2, b2] = hexToRgb(c2)
+  return Math.hypot(r1 - r2, g1 - g2, b1 - b2)
+}
+function isDistinctColor(color, used) {
+  return !used.has(color) && [...used].every((c) => colorDistance(color, c) >= FRUIT_COLOR_MIN_DIST)
+}
+function nameHash(name) {
+  let hash = 0
+  for (const ch of name) hash = (hash * 31 + ch.codePointAt(0)) % 997
+  return hash
+}
+
+function resolveFruitColor(name, used) {
+  if (!name || name === '未知' || name === '未知水果') return UNKNOWN_FRUIT_COLOR
+  const hash = nameHash(name)
+  const base = FRUIT_COLOR_MAP[name] || FALLBACK_COLORS[hash % FALLBACK_COLORS.length]
+  // 优先用品种语义色；与已分配的颜色太接近时改用备用色板里足够远的颜色
+  let color = isDistinctColor(base, used) ? base : ''
+  if (!color) {
+    for (let i = 0; i < FALLBACK_COLORS.length; i++) {
+      const candidate = FALLBACK_COLORS[(hash + i) % FALLBACK_COLORS.length]
+      if (isDistinctColor(candidate, used)) {
+        color = candidate
+        break
+      }
+    }
+  }
+  // 备用色板也用完时（同屏品种极多），退化为只保证色值不重复
+  if (!color) color = used.has(base) ? '' : base
+  if (!color) color = FALLBACK_COLORS.find((c) => !used.has(c)) || base
+  used.add(color)
+  return color
+}
+
 function renderCharts() {
   charts.forEach((c) => c.dispose())
   charts = []
@@ -142,9 +207,19 @@ function renderCharts() {
     }
     const names = entries.map(([name]) => name)
     const values = entries.map(([, count]) => count)
+    const usedColors = new Set()
+    const fruitColors = names.map((name) => resolveFruitColor(name, usedColors))
     chart.setOption({
       grid: { left: 78, right: 44, top: 12, bottom: 24 },
-      tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
+      tooltip: {
+        trigger: 'axis',
+        axisPointer: { type: 'shadow' },
+        formatter: (params) => {
+          const p = Array.isArray(params) ? params[0] : params
+          if (!p) return ''
+          return `${p.marker}${p.name}　<b>${p.value}</b>`
+        }
+      },
       xAxis: { type: 'value', minInterval: 1 },
       yAxis: {
         type: 'category',
@@ -159,7 +234,7 @@ function renderCharts() {
           data: values.map((count, index) => ({
             value: count,
             itemStyle: {
-              color: names[index] === '未知水果' ? '#c2cbd4' : '#4ea86f',
+              color: fruitColors[index],
               borderRadius: [0, 4, 4, 0]
             }
           })),

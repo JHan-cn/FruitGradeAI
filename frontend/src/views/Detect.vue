@@ -16,14 +16,14 @@
                 <p>点击选择图片，或将手机拍摄的图片拖入</p>
                 <span class="muted">支持 JPG / PNG / WEBP，单张 ≤ 10MB</span>
               </template>
-              <img v-else :src="previewUrl" class="preview" alt="预览" />
+              <img v-else :src="authFileUrl(previewUrl)" class="preview" alt="预览" />
             </label>
           </div>
 
           <div v-show="mode === 'camera'">
             <CameraCapture v-if="cameraVisible" @captured="onCaptured" />
             <el-button v-else @click="cameraVisible = true">打开摄像头</el-button>
-            <img v-if="previewUrl" :src="previewUrl" class="preview" style="margin-top: 10px" alt="拍照预览" />
+            <img v-if="previewUrl" :src="authFileUrl(previewUrl)" class="preview" style="margin-top: 10px" alt="拍照预览" />
           </div>
 
           <el-form label-position="top" style="margin-top: 14px">
@@ -151,7 +151,7 @@
 
             <div class="images">
               <figure v-if="result.image_url">
-                <img :src="result.image_url" alt="原图" />
+                <img :src="authFileUrl(result.image_url)" alt="原图" />
                 <figcaption>原图</figcaption>
               </figure>
               <figure v-if="annotatedUrl(result)">
@@ -229,7 +229,7 @@
 import { computed, onActivated, onMounted, onUnmounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Aim, CircleCheck, DataAnalysis, MagicStick, Plus, UploadFilled } from '@element-plus/icons-vue'
-import { api } from '../api'
+import { api, authFileUrl } from '../api'
 import CameraCapture from '../components/CameraCapture.vue'
 import { useUserStore } from '../stores/user'
 
@@ -325,7 +325,7 @@ function detectorText(value) {
   return DETECTOR_LABELS[value] || DETECTOR_LABELS.auto
 }
 function annotatedUrl(task) {
-  return task?.results?.[0]?.annotated_image_url || task?.annotated_image_url || ''
+  return authFileUrl(task?.results?.[0]?.annotated_image_url || task?.annotated_image_url || '')
 }
 
 function persist() {

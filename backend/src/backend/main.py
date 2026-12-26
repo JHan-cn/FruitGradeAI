@@ -6,22 +6,27 @@
 
 from __future__ import annotations
 
+import mimetypes
 import sys
 import time
 from pathlib import Path
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.security import HTTPAuthorizationCredentials
 from fastapi.staticfiles import StaticFiles
 from loguru import logger
+from sqlalchemy.orm import Session
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from backend.api import api_router
 from backend.config import settings
-from backend.db import db_info, init_db
-from shared.exceptions import BizError
+from backend.db import db_info, get_db, init_db
+from backend.security import bearer_scheme, get_user_from_token
+from backend.storage import get_storage
+from shared.exceptions import BizError, NotFoundError, UnauthorizedError
 
 # 日志
 logger.remove()
@@ -194,13 +199,40 @@ _frontend_dist = Path(__file__).resolve().parents[3] / "frontend" / "dist"
 if _frontend_dist.exists():
     app.mount("/app", StaticFiles(directory=str(_frontend_dist), html=True), name="frontend")
 
-# 上传文件静态访问
+# 上传文件访问：不再裸挂静态目录，统一走鉴权下载。
+# 浏览器 <img> 无法带 Authorization 请求头，这类场景用 ?token=<登录令牌> 传递。
 Path(settings.local_storage_dir).mkdir(parents=True, exist_ok=True)
-app.mount(
-    settings.static_url_prefix,
-    StaticFiles(directory=settings.local_storage_dir),
-    name="uploads",
-)
+
+
+@app.get(f"{settings.static_url_prefix}/{{file_path:path}}", include_in_schema=False)
+def serve_upload(
+    file_path: str,
+    token: str | None = Query(None, description="登录令牌（供 <img> 等无法带请求头的场景）"),
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+    db: Session = Depends(get_db),
+):
+    raw_token = credentials.credentials if credentials and credentials.credentials else (token or "")
+    if not raw_token:
+        raise UnauthorizedError()
+    get_user_from_token(raw_token, db)
+
+    key = file_path.lstrip("/")
+    storage = get_storage()
+    if storage.name == "local":
+        root = Path(settings.local_storage_dir).resolve()
+        target = (root / key).resolve()
+        # 防目录穿越：解析后的路径必须仍在存储根目录内
+        if not target.is_relative_to(root) or not target.is_file():
+            raise NotFoundError("文件不存在")
+        return FileResponse(target)
+
+    # MinIO/RustFS 等对象存储：由后端鉴权后代为读取，不再暴露桶内直链
+    try:
+        data = storage.read(key)
+    except Exception as exc:
+        raise NotFoundError("文件不存在") from exc
+    media_type = mimetypes.guess_type(key)[0] or "application/octet-stream"
+    return Response(content=data, media_type=media_type)
 
 
 if __name__ == "__main__":

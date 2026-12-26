@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import mimetypes
 import os
 import uuid
 from datetime import datetime
@@ -78,13 +79,13 @@ class MinioStorage(BaseStorage):
 
     def save(self, data: bytes, filename: str) -> tuple[str, str]:
         key = self._build_key(filename)
+        content_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
         self.client.put_object(
-            self.bucket, key, io.BytesIO(data), length=len(data), content_type="image/jpeg"
+            self.bucket, key, io.BytesIO(data), length=len(data), content_type=content_type
         )
-        url = self.client.presigned_get_object(self.bucket, key, expires=None) if False else (
-            f"{'https' if settings.minio_secure else 'http'}://{settings.minio_endpoint}/{self.bucket}/{key}"
-        )
-        return key, url
+        # 统一返回站内相对地址：由后端 /static/uploads/... 鉴权下载路由代理读取，
+        # 不再返回无签名的桶内直链（桶非公开读时打不开，且会绕过站内鉴权）。
+        return key, f"{settings.static_url_prefix}/{key}"
 
     def read(self, storage_path: str) -> bytes:
         response = self.client.get_object(self.bucket, storage_path)

@@ -25,7 +25,6 @@
           登 录
         </el-button>
       </el-form>
-      <p class="tip">默认账号：admin / Admin@123　·　operator / Operator@123</p>
     </div>
   </div>
 </template>
@@ -40,7 +39,7 @@ import { useUserStore } from '../stores/user'
 const router = useRouter()
 const store = useUserStore()
 const loading = ref(false)
-const form = reactive({ username: 'admin', password: 'Admin@123' })
+const form = reactive({ username: '', password: '' })
 
 async function submit() {
   if (!form.username || !form.password) {
@@ -96,11 +95,5 @@ async function submit() {
 .submit-btn {
   width: 100%;
   margin-top: 4px;
-}
-.tip {
-  margin: 18px 0 0;
-  font-size: 12px;
-  color: #9aa8b5;
-  text-align: center;
 }
 </style>

@@ -3,8 +3,8 @@
     <el-aside width="216px" class="aside">
       <div class="logo">
         <span class="emoji">🍎</span>
-        <div>
-          <div class="title">水果智能分级</div>
+        <div class="brand">
+          <div class="title">智能水果分级分类系统</div>
           <div class="sub">FruitGrade AI</div>
         </div>
       </div>
@@ -17,7 +17,6 @@
         <el-menu-item index="/models"><el-icon><Cpu /></el-icon><span>模型管理</span></el-menu-item>
         <el-menu-item v-if="store.isAdmin" index="/users"><el-icon><UserFilled /></el-icon><span>用户管理</span></el-menu-item>
       </el-menu>
-      <div class="version">v1.0 · 本地推理</div>
     </el-aside>
 
     <el-container>
@@ -105,20 +104,30 @@ async function onCommand(command) {
 .logo {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 18px 16px 12px;
+  gap: 9px;
+  padding: 18px 14px 14px;
 }
 .logo .emoji {
-  font-size: 26px;
+  font-size: 24px;
+  line-height: 1;
+  flex-shrink: 0;
+}
+.logo .brand {
+  min-width: 0;
 }
 .logo .title {
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: 0.5px;
+  white-space: nowrap;
 }
 .logo .sub {
+  margin-top: 2px;
   font-size: 11px;
+  line-height: 1.2;
   color: #7fb08c;
-  letter-spacing: 0.5px;
+  letter-spacing: 1.2px;
 }
 .menu {
   flex: 1;
@@ -133,11 +142,6 @@ async function onCommand(command) {
   background: rgba(126, 226, 168, 0.14);
   border-radius: 8px;
   margin: 0 8px;
-}
-.version {
-  padding: 12px 16px;
-  font-size: 11px;
-  color: #5d8268;
 }
 .header {
   height: 60px;
