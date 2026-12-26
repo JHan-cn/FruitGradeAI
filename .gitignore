@@ -1,0 +1,101 @@
+# ============================================================
+# FruitGradeAI（水果智能分级分类系统）忽略规则
+# 结构：uv workspace（backend / ai_engine / common）+ Vue3/Vite 前端
+# ============================================================
+
+# ---------- Python 通用 ----------
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.pyd
+
+# 虚拟环境（本机 .venv 约 900MB，依赖用 pyproject.toml + uv.lock 复现）
+.venv/
+venv/
+ENV/
+env/
+.Python
+
+# 打包 / 构建产物
+build/
+dist/
+sdist/
+*.egg-info/
+.eggs/
+.installed.cfg
+
+# ---------- 测试与检查缓存 ----------
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.hypothesis/
+.coverage
+.coverage.*
+htmlcov/
+
+# ---------- uv 依赖锁 ----------
+# uv.lock 需要提交，用于锁定可复现的依赖版本，故不忽略
+
+# ---------- 前端（Vue 3 + Vite） ----------
+frontend/node_modules/
+frontend/dist/
+.vite/
+.turbo/
+*.tgz
+npm-debug.log*
+yarn-error.log*
+
+# ---------- 环境变量与密钥 ----------
+.env
+.env.*
+!.env.example
+
+# ---------- 运行时数据 ----------
+# data/ 下含 SQLite 库、上传图片与运行日志，均不入库
+/data/
+/logs/
+*.db
+*.sqlite
+*.sqlite3
+*.log
+
+# ---------- 模型权重与导出模型 ----------
+# 权重体积大，按 .env 中 YOLO_WEIGHTS 约定放 model_weights/ 后自行下载
+/model_weights/*.pt
+/model_weights/*.onnx
+/model_weights/*.engine
+*.onnx
+
+# YOLO 训练输出（scripts/train.py 产出 runs/detect/train*/）
+runs/
+
+# ---------- 测试图片 ----------
+# 约 14MB 的水果样例图，不入库；需要时本地保留即可
+/test-pictures/
+
+# ---------- IDE / 编辑器 ----------
+.idea/
+.vscode/
+*.iml
+*.swp
+*.swo
+
+# ---------- 操作系统 ----------
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+.DS_Store
+
+# ---------- 本地工具 / 会话目录 ----------
+.dumate/
+
+# ---------- 压缩与临时文件 ----------
+*.zip
+*.rar
+*.tar.gz
+*.7z
+*.tmp
+*.bak
+*~
