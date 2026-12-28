@@ -85,9 +85,15 @@
               <span v-if="result.duplicate_image" class="muted">（复用已上传图片）</span>
             </div>
 
+            <div v-if="isRunning" class="running-bar">
+              <el-alert :title="runningTip" type="info" :closable="false" class="running-alert" />
+              <el-button type="danger" plain size="small" :loading="cancelling" @click="cancelDetection">
+                取消检测
+              </el-button>
+            </div>
             <el-alert
-              v-if="isRunning"
-              title="正在检测，完成后自动显示结果；可先切换到其它页面，回来仍能看到进度"
+              v-else-if="result.status === 'CANCELLED'"
+              title="本次检测已取消：任务记录保留在「检测记录」中并标记为已取消，结果未保存；可重新选择图片再次检测"
               type="info"
               :closable="false"
               style="margin-bottom: 10px"
@@ -244,6 +250,8 @@ const imageId = ref(null)
 const taskId = ref(null)
 const loading = ref(false)
 const adopting = ref(false)
+const cancelling = ref(false)
+const waitingSeconds = ref(0)
 const result = ref(null)
 const fruits = ref([])
 const rules = ref([])
@@ -255,6 +263,23 @@ const store = useUserStore()
 const STORAGE_KEY = 'fruitgrade.detect'
 const RUNNING = ['PENDING', 'PROCESSING']
 let pollTimer = null
+let tickTimer = null
+
+// 检测中提示：显示已等待秒数；排队与慢推理分别给出说明，避免「一直转圈」的错觉
+const runningTip = computed(() => {
+  const waited = waitingSeconds.value
+  if (result.value?.status === 'PENDING') {
+    return `排队中（已等待 ${waited}s）：当前并发推理已满，本任务会按提交顺序自动开始。`
+  }
+  const base = `正在检测（已等待 ${waited}s）`
+  if (waited >= 90) {
+    return `${base}：大模型推理较慢，单图可能需要 1–3 分钟。可继续等待，或点右侧「取消检测」后改用「仅 YOLO」重试。`
+  }
+  if (waited >= 30) {
+    return `${base}：目标较多时大模型会更慢，请耐心等待，也可取消后换更快的模型。`
+  }
+  return `${base}，完成后自动显示结果；可先切换到其它页面，回来仍能看到进度。`
+})
 
 const filteredRules = computed(() => {
   if (!selectedFruit.value) return rules.value
@@ -352,9 +377,23 @@ function stopPolling() {
     clearInterval(pollTimer)
     pollTimer = null
   }
+  if (tickTimer) {
+    clearInterval(tickTimer)
+    tickTimer = null
+  }
+}
+// 已等待时长：优先用后端 started_at（真正开始推理的时间），排队阶段回退到创建时间
+function updateWaiting() {
+  const raw = result.value?.started_at || result.value?.created_at
+  const started = raw ? Date.parse(raw) : NaN
+  waitingSeconds.value = Number.isNaN(started)
+    ? 0
+    : Math.max(0, Math.round((Date.now() - started) / 1000))
 }
 function startPolling() {
   stopPolling()
+  updateWaiting()
+  tickTimer = setInterval(updateWaiting, 1000)
   pollTimer = setInterval(refreshTask, 2000)
 }
 
@@ -375,6 +414,8 @@ async function refreshTask() {
       ElMessage.success(`检测完成，识别到 ${res.data.results?.length || 0} 个目标`)
     } else if (res.data.status === 'SKIPPED') {
       ElMessage.warning('未识别到水果，已记为未检出')
+    } else if (res.data.status === 'CANCELLED') {
+      ElMessage.info('本次检测已取消')
     } else if (res.data.status === 'FAILED') {
       ElMessage.error(res.data.error_message || '检测失败')
     }
@@ -425,6 +466,34 @@ async function adopt() {
     /* 拦截器已提示 */
   } finally {
     adopting.value = false
+  }
+}
+
+// 取消检测：任务状态置为 CANCELLED 并保留记录，可在「检测记录」中按「已取消」查到
+async function cancelDetection() {
+  const id = taskId.value || result.value?.id
+  if (!id) return
+  try {
+    await ElMessageBox.confirm(
+      '取消后本次检测立即停止（已开始的推理不再落库），任务记录会保留并在「检测记录」中标记为已取消。',
+      '取消本次检测？',
+      { confirmButtonText: '取消检测', cancelButtonText: '继续等待', type: 'warning' }
+    )
+  } catch (e) {
+    return
+  }
+  cancelling.value = true
+  try {
+    const res = await api.cancelTask(id)
+    result.value = res.data || { ...result.value, status: 'CANCELLED' }
+    stopPolling()
+    loading.value = false
+    persist()
+    ElMessage.success('已取消本次检测')
+  } catch (e) {
+    /* 拦截器已提示 */
+  } finally {
+    cancelling.value = false
   }
 }
 
@@ -535,6 +604,15 @@ async function restore() {
 </script>
 
 <style scoped>
+.running-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.running-alert {
+  flex: 1;
+}
 .dropzone {
   display: flex;
   flex-direction: column;

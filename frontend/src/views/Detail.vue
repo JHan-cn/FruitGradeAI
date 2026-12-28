@@ -51,7 +51,29 @@
           <span class="score">{{ item.score }}</span>
           <span class="conf">置信度 {{ Number(item.confidence || 0).toFixed(3) }}</span>
           <span class="bbox">bbox {{ (item.bbox || []).join(', ') }}</span>
+          <div class="head-actions">
+            <el-button link type="warning" size="small" @click="openReview(item)">复核</el-button>
+          </div>
         </div>
+        <el-alert
+          v-if="item.reviewed_at"
+          type="success"
+          :closable="false"
+          class="review-alert"
+          title="已人工复核"
+        >
+          <template #default>
+            <div>
+              复核结果：
+              <el-tag size="small" :type="gradeType(item.reviewed_grade)">{{ item.reviewed_grade || '-' }}</el-tag>
+              <span v-if="item.reviewed_fruit_name" style="margin-left: 6px">品种改为 {{ item.reviewed_fruit_name }}</span>
+              <span style="margin-left: 10px; color: #64748b">
+                复核人：{{ item.reviewed_by_name || '-' }} · {{ formatTime(item.reviewed_at) }}
+              </span>
+              <div v-if="item.review_reason" style="margin-top: 4px">原因：{{ item.review_reason }}</div>
+            </div>
+          </template>
+        </el-alert>
         <el-row :gutter="12">
           <el-col :xs="24" :md="12">
             <el-descriptions :column="2" size="small" border title="外观与尺寸特征">
@@ -95,6 +117,48 @@
       </div>
     </el-card>
   </div>
+
+  <el-dialog v-model="reviewVisible" title="人工复核 / 纠错" width="480px">
+    <el-form :model="reviewForm" label-width="90px">
+      <el-form-item label="当前结果">
+        <span>
+          <el-tag size="small" :type="gradeType(reviewForm._orig_grade)">{{ reviewForm._orig_grade || '-' }}</el-tag>
+          <span style="margin-left: 8px">{{ reviewForm._orig_fruit || '-' }}</span>
+        </span>
+      </el-form-item>
+      <el-form-item label="复核等级">
+        <el-radio-group v-model="reviewForm.reviewed_grade">
+          <el-radio-button v-for="g in gradeOptions" :key="g" :value="g">{{ g }}</el-radio-button>
+        </el-radio-group>
+      </el-form-item>
+      <el-form-item label="复核品种">
+        <el-select
+          v-model="reviewForm.reviewed_fruit_name"
+          filterable
+          allow-create
+          clearable
+          placeholder="选择或输入品种名称"
+          style="width: 100%"
+        >
+          <el-option v-for="f in fruitOptions" :key="f.fruit_code" :label="f.fruit_name" :value="f.fruit_name" />
+        </el-select>
+      </el-form-item>
+      <el-form-item label="复核原因">
+        <el-input
+          v-model="reviewForm.review_reason"
+          type="textarea"
+          :rows="3"
+          maxlength="500"
+          show-word-limit
+          placeholder="选填：说明纠错原因，可作为模型标注样本"
+        />
+      </el-form-item>
+    </el-form>
+    <template #footer>
+      <el-button @click="reviewVisible = false">取消</el-button>
+      <el-button type="primary" :loading="savingReview" @click="submitReview">保存复核</el-button>
+    </template>
+  </el-dialog>
 </template>
 
 <script setup>
@@ -107,6 +171,18 @@ const route = useRoute()
 const task = ref(null)
 const results = ref([])
 const loading = ref(false)
+const fruitOptions = ref([])
+const gradeOptions = ['特级', '一级', '二级', '三级']
+const reviewVisible = ref(false)
+const savingReview = ref(false)
+const reviewForm = ref({
+  result_id: null,
+  _orig_grade: null,
+  _orig_fruit: null,
+  reviewed_grade: null,
+  reviewed_fruit_name: null,
+  review_reason: ''
+})
 
 const annotated = computed(() => results.value[0]?.annotated_image_url || task.value?.annotated_image_url || '')
 const topGrade = computed(() => results.value[0]?.grade || null)
@@ -136,13 +212,60 @@ async function load() {
   }
 }
 
+function openReview(item) {
+  reviewForm.value = {
+    result_id: item.id,
+    _orig_grade: item.grade,
+    _orig_fruit: item.fruit_name,
+    reviewed_grade: item.reviewed_grade || item.grade || null,
+    reviewed_fruit_name: item.reviewed_fruit_name || null,
+    review_reason: item.review_reason || ''
+  }
+  reviewVisible.value = true
+}
+
+async function submitReview() {
+  if (!reviewForm.value.reviewed_grade && !reviewForm.value.reviewed_fruit_name) {
+    ElMessage.warning('请至少填写复核等级或复核品种')
+    return
+  }
+  savingReview.value = true
+  try {
+    await api.reviewResult(reviewForm.value.result_id, {
+      reviewed_grade: reviewForm.value.reviewed_grade || null,
+      reviewed_fruit_name: reviewForm.value.reviewed_fruit_name || null,
+      review_reason: reviewForm.value.review_reason || null
+    })
+    ElMessage.success('复核已保存')
+    reviewVisible.value = false
+    load()
+  } catch (e) {
+    ElMessage.error(e.response?.data?.detail || '复核保存失败')
+  } finally {
+    savingReview.value = false
+  }
+}
+
+async function loadFruits() {
+  try {
+    // 后端品种列表 page_size 上限为 200，超出会 422
+    const res = await api.listFruits({ page_size: 200 })
+    fruitOptions.value = res.data?.items || []
+  } catch {
+    fruitOptions.value = []
+  }
+}
+
 async function retry() {
   await api.retryTask(route.params.id)
   ElMessage.success('已重新提交')
   setTimeout(load, 1500)
 }
 
-onMounted(load)
+onMounted(() => {
+  load()
+  loadFruits()
+})
 </script>
 
 <style scoped>
@@ -179,6 +302,15 @@ onMounted(load)
   gap: 12px;
   margin-bottom: 10px;
   flex-wrap: wrap;
+}
+.head-actions {
+  margin-left: auto;
+}
+.review-alert {
+  margin-bottom: 10px;
+}
+.review-alert :deep(.el-alert__content) {
+  width: 100%;
 }
 .idx {
   color: #94a3b8;

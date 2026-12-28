@@ -118,10 +118,21 @@ async def biz_exception_handler(request: Request, exc: BizError):
 @app.exception_handler(RequestValidationError)
 async def validation_exception_handler(request: Request, exc: RequestValidationError):
     errors = exc.errors()
-    first = errors[0] if errors else {}
-    location = ".".join(str(x) for x in first.get("loc", [])[1:])
+    # Pydantic v2 的 ctx 里可能带原始异常对象（如自定义校验器抛的 ValueError），直接 JSONResponse 会序列化失败；
+    # 这里只保留可 JSON 化的字段，保证校验失败稳定返回 422。
+    safe_errors = []
+    for err in errors:
+        item = {
+            "type": err.get("type"),
+            "loc": [str(part) for part in err.get("loc", [])],
+            "msg": str(err.get("msg", "")),
+            "input": err.get("input") if isinstance(err.get("input"), (str, int, float, bool, type(None))) else None,
+        }
+        safe_errors.append(item)
+    first = safe_errors[0] if safe_errors else {}
+    location = ".".join(first.get("loc", [])[1:])
     message = f"参数校验失败：{location} {first.get('msg', '')}".strip()
-    return JSONResponse(status_code=422, content={"code": 422, "message": message, "data": errors})
+    return JSONResponse(status_code=422, content={"code": 422, "message": message, "data": safe_errors})
 
 
 @app.exception_handler(Exception)
@@ -138,13 +149,26 @@ def on_startup() -> None:
     logger.info("启动 {}（环境={}）", settings.app_name, settings.app_env)
     init_db()
     Path(settings.local_storage_dir).mkdir(parents=True, exist_ok=True)
+    # 进程重启会把执行中的任务线程带走，这里把遗留的 PENDING/PROCESSING 任务重置并重新派发
+    try:
+        from backend.services.task_runner import start_recovered_tasks
+
+        start_recovered_tasks()
+    except Exception as exc:  # 恢复失败不能阻止服务启动
+        logger.warning("启动恢复未完成任务失败：{}", str(exc)[:200])
 
 
 app.include_router(api_router, prefix=settings.api_prefix)
 
+# /health 的检测器信息缓存：build_detector 会加载 YOLO 权重，不能每次健康检查都重建
+_detector_info_cache: dict | None = None
 
-@app.get("/api/v1/health", tags=["系统"], summary="健康检查")
-def health():
+
+def _detector_info() -> dict:
+    """返回缓存后的检测器信息；初始化失败不缓存，便于恢复后重新探测。"""
+    global _detector_info_cache
+    if _detector_info_cache is not None:
+        return _detector_info_cache
     from ai_engine import EngineConfig, build_detector
 
     config = EngineConfig(
@@ -164,21 +188,26 @@ def health():
     )
     try:
         detector, fallback, warnings = build_detector(config)
-        detector_info = {
+        info = {
             "backend": detector.name,
             "combo": getattr(detector, "combo_name", detector.name),
             "fallback": fallback,
             "warnings": warnings,
         }
     except Exception as exc:
-        detector_info = {"backend": "unavailable", "error": str(exc)[:200]}
+        return {"backend": "unavailable", "error": str(exc)[:200]}
+    _detector_info_cache = info
+    return info
 
+
+@app.get("/api/v1/health", tags=["系统"], summary="健康检查")
+def health():
     return {
         "status": "ok",
         "app": settings.app_name,
         "env": settings.app_env,
         "database": db_info(),
-        "detector": detector_info,
+        "detector": _detector_info(),
         "storage": settings.storage_backend,
         "version": app.version,
     }

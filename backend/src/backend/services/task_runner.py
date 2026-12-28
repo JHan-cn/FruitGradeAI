@@ -2,15 +2,22 @@
 
 同步实现（单机默认）；CELERY_ENABLED=true 时由 Celery worker 调用同一函数，
 保证单机演示与异步部署共用一套执行逻辑。
+
+状态约定：
+- 领取任务用「PENDING -> PROCESSING」条件更新，避免重复执行，已取消的任务不会被启动；
+- 最终状态用条件更新（WHERE status='PROCESSING'）写入：推理期间被取消的任务保持 CANCELLED，
+  本次结果不落库、新生成的标注图也会删掉；
+- 进程重启后遗留的 PENDING/PROCESSING 任务由 start_recovered_tasks() 重置并重新派发。
 """
 
 from __future__ import annotations
 
+import threading
 import time
 from datetime import datetime, timezone
 
 from loguru import logger
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from backend.config import settings
@@ -24,11 +31,41 @@ from backend.models import (
     ImageRecord,
     ModelInferenceLog,
 )
+from backend.services.storage_cleanup import delete_files_by_urls
 from backend.storage import get_storage, read_image_bytes
 
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+_SLOTS_LOCK = threading.Lock()
+_SLOTS: threading.BoundedSemaphore | None = None
+
+
+def _inference_slots() -> threading.BoundedSemaphore:
+    """进程内推理并发槽位（上限 MAX_CONCURRENT_TASKS，默认 2）。"""
+    global _SLOTS
+    with _SLOTS_LOCK:
+        if _SLOTS is None:
+            _SLOTS = threading.BoundedSemaphore(max(1, settings.max_concurrent_tasks))
+        return _SLOTS
+
+
+def _readable_error(exc: Exception) -> str:
+    """把常见的推理异常翻译成用户能看懂的中文提示；原始异常仍写进推理日志表。"""
+    text = str(exc) or exc.__class__.__name__
+    lowered = text.lower()
+    if "timeout" in lowered or "timed out" in lowered:
+        return (
+            f"大模型推理超时：超过 {settings.vlm_timeout} 秒仍未返回结果。"
+            "可稍后重试；若经常超时，建议改用「仅 YOLO」或「自动」模型。"
+        )
+    if "rate limit" in lowered or "429" in text:
+        return "大模型接口触发限流（429）：请稍后重试，批量检测建议分批提交。"
+    if "api key" in lowered or "401" in text or "unauthorized" in lowered:
+        return "大模型接口鉴权失败：请检查 DASHSCOPE_API_KEY 配置。"
+    return text[:500]
 
 
 def _pick_rule(db: Session, task: DetectionTask) -> FruitGradeRule | None:
@@ -67,24 +104,56 @@ def _final_status(result) -> str:
     return "SKIPPED" if getattr(result, "whole_image_fallback", False) else "SUCCESS"
 
 
+def _task_still_processing(db: Session, task_id: int) -> bool:
+    return db.scalar(select(DetectionTask.status).where(DetectionTask.id == task_id)) == "PROCESSING"
+
+
 def run_task(task_id: int) -> None:
-    """执行一个检测任务（幂等：已成功的任务不重复执行）。"""
+    """执行一个检测任务（幂等：已成功/已取消/已被领取的任务不重复执行）。"""
     from ai_engine import EngineConfig, get_pipeline
+
+    # 并发限流：拿不到槽位就在这里排队，任务状态保持 PENDING（领取发生在拿到槽位之后），
+    # 避免批量提交时多路大模型调用互相抢额度、把等待时间越拉越长。
+    slots = _inference_slots()
+    wait_from = time.perf_counter()
+    slots.acquire()
+    waited_ms = (time.perf_counter() - wait_from) * 1000
+    if waited_ms >= 500:
+        logger.info(
+            "任务 {} 排队 {:.1f}s 后取得推理槽位（并发上限 {}）",
+            task_id,
+            waited_ms / 1000,
+            settings.max_concurrent_tasks,
+        )
 
     db = SessionLocal()
     started = time.perf_counter()
+    annotated_url: str | None = None
+    task_no = str(task_id)
     try:
         task = db.get(DetectionTask, task_id)
         if task is None:
             logger.warning("任务不存在：{}", task_id)
             return
-        if task.status == "SUCCESS":
+        if task.status in {"SUCCESS", "CANCELLED"}:
             return
+        task_no = task.task_no
 
-        task.status = "PROCESSING"
-        task.progress = 20
-        task.started_at = _now()
+        # 原子领取：只有 PENDING 才能进入 PROCESSING，重复触发时只有一个线程生效
+        claimed = db.execute(
+            update(DetectionTask)
+            .where(DetectionTask.id == task_id, DetectionTask.status == "PENDING")
+            .values(status="PROCESSING", progress=20, started_at=_now(), finished_at=None, error_message=None)
+            .execution_options(synchronize_session=False)
+        )
         db.commit()
+        if claimed.rowcount == 0:
+            logger.info("任务 {} 跳过执行：当前状态已不是 PENDING（已取消/已执行/被其他线程领取）", task_id)
+            return
+        db.expire_all()
+        task = db.get(DetectionTask, task_id)
+        if task is None:
+            return
 
         image = db.get(ImageRecord, task.image_id)
         if image is None:
@@ -101,9 +170,13 @@ def run_task(task_id: int) -> None:
                 "size_range": rule.size_range,
             }
 
-        fruit_names = {
-            f.fruit_code: f.fruit_name for f in db.scalars(select(FruitInfo)).all()
-        }
+        fruit_names = {f.fruit_code: f.fruit_name for f in db.scalars(select(FruitInfo)).all()}
+
+        # 启用的品种清单（动态注入 VLM 提示词，库外品种识别闭环）
+        varieties = [
+            {"fruit_code": f.fruit_code, "fruit_name": f.fruit_name, "aliases": f.aliases or []}
+            for f in db.scalars(select(FruitInfo).where(FruitInfo.status == 1)).all()
+        ]
 
         override = _detector_override(getattr(task, "detector", None), settings)
         config = EngineConfig(
@@ -122,10 +195,18 @@ def run_task(task_id: int) -> None:
             vlm_timeout=settings.vlm_timeout,
             px_per_mm=settings.px_per_mm or None,
             fallback_whole_image=settings.fallback_whole_image,
+            fruit_varieties=varieties,
         )
         pipeline = get_pipeline(config)
+        # 缓存复用已构建的 pipeline 时同样推入最新品种清单
+        pipeline.set_varieties(varieties)
 
-        task.progress = 45
+        db.execute(
+            update(DetectionTask)
+            .where(DetectionTask.id == task_id, DetectionTask.status == "PROCESSING")
+            .values(progress=45)
+            .execution_options(synchronize_session=False)
+        )
         db.commit()
 
         data = read_image_bytes(image.storage_path)
@@ -144,27 +225,28 @@ def run_task(task_id: int) -> None:
                     fruit.proposed_en = None
                     fruit.proposed_category = None
 
-        task.progress = 80
-        db.commit()
+        # 推理期间可能被取消：落库前确认仍是 PROCESSING
+        if not _task_still_processing(db, task_id):
+            logger.info("任务 {} 在推理期间被取消，丢弃本次结果", task_no)
+            return
 
-        # 标注图落盘
-        annotated_url = None
-        if result.annotated_jpeg:
-            key, url = get_storage().save(
-                result.annotated_jpeg, f"annotated_{image.image_no}.jpg"
-            )
-            annotated_url = url
+        # 整图兜底（多为非水果图片）不写入分级结果，避免伪造评级进入库与统计
+        result_rows = [] if result.whole_image_fallback else result.fruits
 
-        # 清理旧结果（重试场景）
-        for old in db.scalars(select(DetectionResult).where(DetectionResult.task_id == task.id)).all():
+        # 旧结果（重试场景）：记录旧标注图 URL，待新结果提交成功后再删旧文件
+        old_rows = db.scalars(select(DetectionResult).where(DetectionResult.task_id == task_id)).all()
+        old_annotated = {row.annotated_image_url for row in old_rows if row.annotated_image_url}
+        for old in old_rows:
             db.delete(old)
+
+        # 标注图落盘：仅当有结果时生成，避免 SKIPPED 任务留下没人引用的孤儿文件
+        if result.annotated_jpeg and result_rows:
+            _, annotated_url = get_storage().save(result.annotated_jpeg, f"annotated_{image.image_no}.jpg")
 
         model = db.scalar(
             select(AiModel).where(AiModel.backend == result.backend, AiModel.model_type == "detection")
         )
 
-        # 整图兜底（多为非水果图片）不写入分级结果，避免伪造评级进入库与统计
-        result_rows = [] if result.whole_image_fallback else result.fruits
         for index, fruit in enumerate(result_rows):
             detail = fruit.grade_result.to_dict()
             if getattr(fruit, "unregistered", False):
@@ -176,7 +258,7 @@ def run_task(task_id: int) -> None:
                 }
             db.add(
                 DetectionResult(
-                    task_id=task.id,
+                    task_id=task_id,
                     fruit_index=index,
                     bbox=fruit.bbox,
                     fruit_code=fruit.fruit_code,
@@ -196,7 +278,7 @@ def run_task(task_id: int) -> None:
         db.add(
             ModelInferenceLog(
                 model_id=model.id if model else None,
-                task_id=task.id,
+                task_id=task_id,
                 input_ref=image.storage_path,
                 output_summary={
                     "backend": result.backend,
@@ -208,15 +290,31 @@ def run_task(task_id: int) -> None:
             )
         )
 
-        task.status = _final_status(result)
-        task.progress = 100
-        task.finished_at = _now()
-        task.error_message = None
+        final_status = _final_status(result)
+        # 条件更新最终状态：期间被取消（状态不再是 PROCESSING）时本事务整体回滚，结果不落库
+        finished = db.execute(
+            update(DetectionTask)
+            .where(DetectionTask.id == task_id, DetectionTask.status == "PROCESSING")
+            .values(status=final_status, progress=100, finished_at=_now(), error_message=None)
+            .execution_options(synchronize_session=False)
+        )
+        if finished.rowcount == 0:
+            db.rollback()
+            if annotated_url:
+                delete_files_by_urls([annotated_url])
+            logger.info("任务 {} 已取消，本次结果不落库", task_no)
+            return
         db.commit()
+
+        # 新结果已生效，再清理上一轮（重试前）遗留的旧标注图
+        stale = old_annotated - ({annotated_url} if annotated_url else set())
+        if stale:
+            delete_files_by_urls(stale)
+
         logger.info(
             "任务 {} 完成：状态={}，{} 个目标，backend={}，耗时 {:.0f}ms",
-            task.task_no,
-            task.status,
+            task_no,
+            final_status,
             len(result.fruits),
             result.backend,
             result.elapsed_ms,
@@ -224,17 +322,70 @@ def run_task(task_id: int) -> None:
     except Exception as exc:
         db.rollback()
         logger.exception("任务 {} 执行失败", task_id)
-        task = db.get(DetectionTask, task_id)
-        if task:
-            task.status = "FAILED"
-            task.progress = 100
-            task.error_message = str(exc)[:500]
-            task.finished_at = _now()
-            db.add(ModelInferenceLog(task_id=task.id, success=0, error_message=str(exc)[:500]))
+        try:
+            if annotated_url:
+                delete_files_by_urls([annotated_url])
+            failed = db.execute(
+                update(DetectionTask)
+                .where(DetectionTask.id == task_id, DetectionTask.status == "PROCESSING")
+                .values(
+                    status="FAILED",
+                    progress=100,
+                    error_message=_readable_error(exc),
+                    finished_at=_now(),
+                )
+                .execution_options(synchronize_session=False)
+            )
+            if failed.rowcount:
+                db.add(ModelInferenceLog(task_id=task_id, success=0, error_message=str(exc)[:500]))
             db.commit()
+        except Exception:
+            db.rollback()
+            logger.exception("任务 {} 失败状态写入异常", task_id)
     finally:
         db.close()
+        slots.release()
         logger.debug("任务 {} 总耗时 {:.0f}ms", task_id, (time.perf_counter() - started) * 1000)
+
+
+def recover_unfinished_tasks() -> list[int]:
+    """把进程重启后遗留的未完成任务重置为 PENDING，返回待重新派发的任务 ID 列表。
+
+    - PENDING：创建后依赖进程内后台任务执行，进程退出会丢；
+    - PROCESSING：执行线程随进程结束已死亡，不重置会永久卡在 PROCESSING。
+    """
+    db = SessionLocal()
+    try:
+        task_ids = list(
+            db.scalars(
+                select(DetectionTask.id).where(DetectionTask.status.in_(["PENDING", "PROCESSING"]))
+            ).all()
+        )
+        if not task_ids:
+            return []
+        db.execute(
+            update(DetectionTask)
+            .where(DetectionTask.id.in_(task_ids), DetectionTask.status.in_(["PENDING", "PROCESSING"]))
+            .values(status="PENDING", progress=0, started_at=None, finished_at=None, error_message=None)
+            .execution_options(synchronize_session=False)
+        )
+        db.commit()
+        logger.info("启动恢复：重置 {} 个未完成任务 {}", len(task_ids), task_ids)
+        return task_ids
+    finally:
+        db.close()
+
+
+def start_recovered_tasks() -> None:
+    """启动时调用：恢复遗留的未完成任务并重新派发（默认进程内线程，Celery 开启时走队列）。"""
+    task_ids = recover_unfinished_tasks()
+    for task_id in task_ids:
+        if settings.celery_enabled:
+            dispatch_task(task_id)
+        else:
+            threading.Thread(
+                target=run_task, args=(task_id,), daemon=True, name=f"recover-task-{task_id}"
+            ).start()
 
 
 def dispatch_task(task_id: int) -> None:

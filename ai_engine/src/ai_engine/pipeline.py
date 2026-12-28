@@ -51,6 +51,16 @@ class FruitGradingPipeline:
         self.fruit_names = {item["fruit_code"]: item["fruit_name"] for item in DEFAULT_FRUITS}
 
     # ---------- 对外接口 ----------
+    def set_varieties(self, items: list[dict] | None) -> None:
+        """动态注入数据库启用品种清单（转发给支持它的检测器，如 VLM 兜底）。
+
+        缓存复用同一 pipeline 实例时，新启用/停用品种也能在下一次任务立即生效；
+        检测器不支持动态注入时静默跳过，不影响任务执行。
+        """
+        setter = getattr(self.detector, "set_varieties", None)
+        if callable(setter):
+            setter(items)
+
     def run_bytes(
         self,
         image_bytes: bytes,

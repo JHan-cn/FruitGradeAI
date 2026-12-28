@@ -64,3 +64,8 @@ class EngineConfig:
 
     # 单果/无目标时是否整图兜底评估
     fallback_whole_image: bool = field(default_factory=lambda: _env_bool("FALLBACK_WHOLE_IMAGE", True))
+
+    # 从数据库读到的启用品种清单（动态注入 VLM 提示词），元素结构：
+    # [{"fruit_code": "...", "fruit_name": "...", "aliases": [...]}]
+    # 为空时回退到 shared.constants.DEFAULT_FRUITS。
+    fruit_varieties: list[dict] = field(default_factory=list)

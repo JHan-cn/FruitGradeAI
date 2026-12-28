@@ -59,6 +59,7 @@ export const api = {
   createUser: (data) => http.post('/users', data),
   updateUser: (id, data) => http.put(`/users/${id}`, data),
   deleteUser: (id) => http.delete(`/users/${id}`),
+  resetUserPassword: (id, data) => http.post(`/users/${id}/reset-password`, data),
   listRoles: () => http.get('/users/roles'),
 
   // 品种
@@ -83,12 +84,14 @@ export const api = {
   listTasks: (params) => http.get('/detection/tasks', { params }),
   getTask: (id) => http.get(`/detection/tasks/${id}`),
   retryTask: (id) => http.post(`/detection/tasks/${id}/retry`),
+  cancelTask: (id) => http.post(`/detection/tasks/${id}/cancel`),
   adoptFruits: (id) => http.post(`/detection/tasks/${id}/adopt`),
   deleteTask: (id) => http.delete(`/detection/tasks/${id}`),
   quickDetect: (formData) =>
     http.post('/detection/quick-detect', formData, {
       headers: { 'Content-Type': 'multipart/form-data' }
     }),
+  reviewResult: (id, data) => http.post(`/detection/results/${id}/review`, data),
 
   // 规则
   listRules: (params) => http.get('/grading/rules', { params }),
@@ -107,7 +110,18 @@ export const api = {
   // 统计
   overview: (params) => http.get('/statistics/overview', { params }),
   daily: (params) => http.get('/statistics/daily', { params }),
-  grades: () => http.get('/statistics/grades'),
+  grades: (params) => http.get('/statistics/grades', { params }),
+  statFruits: (params) => http.get('/statistics/fruits', { params }),
+  statOperators: (params) => http.get('/statistics/operators', { params }),
+  statRules: (params) => http.get('/statistics/rules', { params }),
+
+  // 导出（blob 下载）
+  exportResults: (params) => http.get('/export/results', { params, responseType: 'blob' }),
+
+  // 日志
+  operationLogs: (params) => http.get('/logs/operations', { params }),
+  inferenceLogs: (params) => http.get('/logs/inference', { params }),
+  resultLogs: (params) => http.get('/logs/results', { params }),
 
   health: () => http.get('/health')
 }

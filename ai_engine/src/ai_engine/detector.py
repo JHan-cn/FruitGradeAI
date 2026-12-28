@@ -223,6 +223,15 @@ class VLMBackedDetector:
         self.last_error = ""
         self.fallback_used = False
 
+    def set_varieties(self, items: list[dict] | None) -> None:
+        """动态注入数据库启用品种清单（转发给 VLM 兜底检测器）。"""
+        setter = getattr(self.vlm, "set_varieties", None)
+        if callable(setter):
+            try:
+                setter(items)
+            except Exception as exc:  # 注入失败只记录警告，不打断任务
+                self.last_error = f"品种库注入失败: {exc}"[:200]
+
     def detect(self, image: np.ndarray) -> list[Detection]:
         self.fallback_used = False
         self.last_error = ""

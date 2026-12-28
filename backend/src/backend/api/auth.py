@@ -126,7 +126,7 @@ def me(current: User = Depends(get_current_user), db: Session = Depends(get_db))
     )
 
 
-@router.post("/change-password", summary="修改密码")
+@router.post("/change-password", summary="修改密码（自助）")
 def change_password(
     payload: ChangePasswordRequest,
     current: User = Depends(get_current_user),
@@ -134,6 +134,10 @@ def change_password(
 ):
     if not verify_password(payload.old_password, current.password_hash):
         raise BizError("原密码不正确")
+    if payload.new_password == payload.old_password:
+        raise BizError("新密码不能与原密码相同")
     current.password_hash = hash_password(payload.new_password)
+    # 清除“必须改密”标记（首次登录/管理员重置后的强制流程到此结束）
+    current.must_change_password = 0
     db.commit()
     return ok(None, "密码已修改")

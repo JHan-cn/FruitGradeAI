@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 
 import bcrypt
 import jwt
-from fastapi import Depends
+from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -127,13 +127,23 @@ def get_user_from_token(token: str, db: Session) -> User:
     return user
 
 
+# 被标记「必须先改密」的账号在改密前只放行这几个接口（自助改密页/页面初始化所需）
+_MUST_CHANGE_ALLOWED_PATHS = ("/auth/me", "/auth/change-password", "/auth/logout")
+
+
 def get_current_user(
+    request: Request,
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
     db: Session = Depends(get_db),
 ) -> User:
     if credentials is None or not credentials.credentials:
         raise UnauthorizedError()
-    return get_user_from_token(credentials.credentials, db)
+    user = get_user_from_token(credentials.credentials, db)
+    if getattr(user, "must_change_password", 0) and not request.url.path.endswith(
+        _MUST_CHANGE_ALLOWED_PATHS
+    ):
+        raise ForbiddenError("请先修改密码（首次登录或密码被重置后需先设置新密码）")
+    return user
 
 
 def get_user_roles(db: Session, user_id: int) -> list[str]:

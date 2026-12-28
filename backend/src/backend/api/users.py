@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from backend.db import get_db
-from backend.models import Role, User, UserRole
-from backend.schemas import UserCreate, UserOut, UserUpdate
+from backend.models import OperationLog, Role, User, UserRole
+from backend.schemas import ResetPasswordRequest, UserCreate, UserOut, UserUpdate
 from backend.security import get_user_roles, hash_password, require_roles
 from shared.exceptions import BizError, ForbiddenError, NotFoundError
 from shared.schemas import ok, page
@@ -146,6 +146,45 @@ def delete_user(
     db.delete(user)
     db.commit()
     return ok(None, "已删除")
+
+
+@router.post("/{user_id}/reset-password", summary="重置用户密码（管理员）")
+def reset_user_password(
+    user_id: int,
+    payload: ResetPasswordRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    current: User = Depends(require_roles("SUPER_ADMIN", "ADMIN")),
+):
+    user = db.get(User, user_id)
+    if user is None:
+        raise NotFoundError("用户不存在")
+    if user.id == current.id:
+        raise BizError("修改自己的密码请使用「修改密码」功能")
+    target_roles = set(get_user_roles(db, user.id))
+    # ADMIN 不能操作超级管理员账号；且重置管理员（ADMIN/SUPER_ADMIN）密码仅超级管理员可做
+    _assert_can_manage_target(db, current, target_roles)
+    if target_roles & PRIVILEGED_ROLES and not _is_super_admin(db, current):
+        raise ForbiddenError("仅超级管理员可重置管理员账号密码")
+
+    user.password_hash = hash_password(payload.new_password)
+    # 强制该用户下次使用前先改密
+    user.must_change_password = 1
+    # 审计日志：记录谁重置了哪个账号的密码（不记录密码内容）
+    db.add(
+        OperationLog(
+            user_id=current.id,
+            module="users",
+            action="RESET_PASSWORD",
+            method=request.method,
+            path=request.url.path,
+            ip=request.client.host if request.client else None,
+            params={"target_user_id": user.id, "target_username": user.username},
+            status_code=200,
+        )
+    )
+    db.commit()
+    return ok(None, "密码已重置，该用户下次登录后需先修改密码")
 
 
 @router.get("/roles", summary="角色列表")

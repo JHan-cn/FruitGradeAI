@@ -84,6 +84,34 @@ def get_db() -> Iterator[Session]:
         db.close()
 
 
+def _migrate_new_columns(db_session: Session) -> None:
+    """轻量迁移：create_all 不会给已有表补列，这里手工追加新增字段。"""
+    from sqlalchemy import BigInteger, DateTime, String, Text, inspect
+
+    cols_to_add = {
+        "detection_result": [
+            ("reviewed_grade", String(8)),
+            ("reviewed_fruit_name", String(50)),
+            ("reviewed_fruit_code", String(32)),
+            ("review_reason", Text()),
+            ("reviewed_by", BigInteger()),
+            ("reviewed_at", DateTime(timezone=True)),
+        ],
+    }
+    inspector = inspect(engine)
+    for table, cols in cols_to_add.items():
+        if table not in inspector.get_table_names():
+            continue
+        existing = {c["name"] for c in inspector.get_columns(table)}
+        for name, col_type in cols:
+            if name in existing:
+                continue
+            col_sql = col_type.compile(dialect=engine.dialect)
+            db_session.execute(text(f'ALTER TABLE {table} ADD COLUMN "{name}" {col_sql}'))
+            logger.info("数据库迁移：detection_result 追加列 {}", name)
+    db_session.commit()
+
+
 def init_db() -> None:
     """建表（幂等）并写入默认种子数据。已有表不会重建。"""
     from backend import models  # noqa: F401  确保模型已注册
@@ -93,6 +121,7 @@ def init_db() -> None:
         from backend.services.seed import seed_defaults
 
         seed_defaults(db)
+        _migrate_new_columns(db)
     logger.info("数据库就绪：{}", active_database_url)
 
 

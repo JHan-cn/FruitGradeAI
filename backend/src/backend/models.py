@@ -43,6 +43,8 @@ class User(Base):
     email: Mapped[str | None] = mapped_column(String(100))
     phone: Mapped[str | None] = mapped_column(String(20))
     status: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=1)
+    # 1 = 下次使用前必须先修改密码（首次登录或管理员重置密码后置位）
+    must_change_password: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=0)
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
@@ -215,6 +217,13 @@ class DetectionResult(Base):
         BigInteger, ForeignKey("fruit_grade_rule.id", ondelete="SET NULL")
     )
     annotated_image_url: Mapped[str | None] = mapped_column(String(500))
+    # ---- 人工复核字段：保留机器原始结果，复核值单独记录，便于对比与纠错率统计 ----
+    reviewed_grade: Mapped[str | None] = mapped_column(String(8))
+    reviewed_fruit_name: Mapped[str | None] = mapped_column(String(50))
+    reviewed_fruit_code: Mapped[str | None] = mapped_column(String(32))
+    review_reason: Mapped[str | None] = mapped_column(Text)
+    reviewed_by: Mapped[int | None] = mapped_column(BigInteger)
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 

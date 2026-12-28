@@ -6,7 +6,8 @@
    主检测器一个目标都没检出时由 detector.VLMBackedDetector 调用本类识别品种。
 
 
-可识别品种清单由 shared.constants.DEFAULT_FRUITS 生成，新增品种无需改本文件。
+可识别品种清单默认由 shared.constants.DEFAULT_FRUITS 生成，后端启动每个任务时
+可通过 set_varieties() 注入从数据库读取的启用品种，实现库外品种识别闭环。
 """
 
 from __future__ import annotations
@@ -26,21 +27,33 @@ from .types import BBox, Detection
 
 _UNKNOWN_NAME = "未知水果"
 
-# 中文名 / 英文编码 / 英文别名 -> 品种编码
-_FRUIT_CODES: dict[str, str] = {}
-_FRUIT_NAMES: list[str] = []
-for _item in DEFAULT_FRUITS:
-    _code = str(_item["fruit_code"])
-    _name = str(_item["fruit_name"])
-    if _name not in _FRUIT_NAMES:
-        _FRUIT_NAMES.append(_name)
-    for _key in (_name, _code, _code.lower()):
-        _FRUIT_CODES.setdefault(_key, _code)
-    for _alias in _item.get("aliases", []):
-        _alias = str(_alias).strip()
-        if _alias:
-            _FRUIT_CODES.setdefault(_alias, _code)
-            _FRUIT_CODES.setdefault(_alias.lower(), _code)
+
+def _variety_index(items: list[dict] | None) -> tuple[list[str], dict[str, str]]:
+    """把品种清单展平为 (中文名列表, 名称/编码/别名 -> 品种编码 映射)。
+
+    元素结构：{"fruit_code": str, "fruit_name": str, "aliases": list[str]}
+    """
+    fruits = items or DEFAULT_FRUITS
+    names: list[str] = []
+    codes: dict[str, str] = {}
+    for item in fruits:
+        code = str(item["fruit_code"])
+        name = str(item["fruit_name"])
+        if name and name not in names:
+            names.append(name)
+        for key in (name, code, code.lower()):
+            if key:
+                codes.setdefault(key, code)
+        for alias in item.get("aliases", []):
+            alias = str(alias).strip()
+            if alias:
+                codes.setdefault(alias, code)
+                codes.setdefault(alias.lower(), code)
+    return names, codes
+
+
+# 默认品种（从常量生成），供启动时 / 未注入品种库时兜底
+_DEFAULT_NAMES, _DEFAULT_CODES = _variety_index(None)
 
 
 def vlm_available(config: EngineConfig) -> bool:
@@ -53,8 +66,8 @@ def vlm_available(config: EngineConfig) -> bool:
         return False
 
 
-def _build_prompt(max_detections: int) -> str:
-    listing = "、".join(_FRUIT_NAMES)
+def _build_prompt(max_detections: int, fruit_names: list[str]) -> str:
+    listing = "、".join(fruit_names)
     return (
         "你是水果品种识别专家。请识别图片中所有水果，只输出 JSON，不要输出任何解释文字。\n"
         f"系统已收录的品种（能对应上就优先用清单里的中文名）：{listing}\n"
@@ -87,7 +100,20 @@ class VLMDetector:
             timeout=config.vlm_timeout,
             max_retries=0,  # 超时不重试：kimi-k3 单次推理可达 100s，重试会把等待时间翻 3 倍
         )
-        self.prompt = _build_prompt(config.max_detections)
+        # 优先使用后端注入的库内品种，否则回退默认清单
+        self._names, self._codes = _variety_index(config.fruit_varieties or None)
+        if not self._names:
+            self._names, self._codes = list(_DEFAULT_NAMES), dict(_DEFAULT_CODES)
+        self.prompt = _build_prompt(config.max_detections, self._names)
+
+    def set_varieties(self, items: list[dict] | None) -> None:
+        """动态注入数据库启用品种清单并重建提示词；空清单时保留当前值。"""
+        names, codes = _variety_index(items)
+        if not names:
+            return
+        self._names = names
+        self._codes = codes
+        self.prompt = _build_prompt(self.config.max_detections, names)
 
     def detect(self, image: np.ndarray) -> list[Detection]:
         ok, buffer = cv2.imencode(".jpg", image, [int(cv2.IMWRITE_JPEG_QUALITY), 88])
@@ -149,14 +175,13 @@ class VLMDetector:
             )
         return detections
 
-    @staticmethod
-    def _resolve_code(item: dict) -> str | None:
+    def _resolve_code(self, item: dict) -> str | None:
         """兼容模型用中文名或英文编码/别名回答。"""
         for key in ("fruit_name", "fruit", "name"):
             raw = str(item.get(key) or "").strip()
             if not raw:
                 continue
-            code = _FRUIT_CODES.get(raw) or _FRUIT_CODES.get(raw.lower())
+            code = self._codes.get(raw) or self._codes.get(raw.lower())
             if code:
                 return code
         return None

@@ -11,6 +11,7 @@ export const useUserStore = defineStore('user', {
   getters: {
     isLoggedIn: (state) => Boolean(state.token),
     isAdmin: (state) => state.roles.includes('SUPER_ADMIN') || state.roles.includes('ADMIN'),
+    mustChangePassword: (state) => Boolean(state.user?.must_change_password),
     displayName: (state) => state.user?.real_name || state.user?.username || '未登录'
   },
   actions: {

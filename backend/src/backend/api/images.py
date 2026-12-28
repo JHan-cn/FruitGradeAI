@@ -16,6 +16,7 @@ from backend.db import get_db
 from backend.models import DetectionResult, DetectionTask, ImageRecord, User
 from backend.schemas import ImageOut
 from backend.security import ensure_owner_or_admin, require_permission
+from backend.services.storage_cleanup import delete_files_by_urls
 from backend.storage import get_storage
 from shared.constants import ALLOWED_IMAGE_EXT, ALLOWED_IMAGE_TYPES, MAX_IMAGE_SIZE_MB
 from shared.exceptions import NotFoundError, ValidationError
@@ -162,6 +163,16 @@ def delete_image(
         raise NotFoundError("图片不存在")
     # 只能删自己上传的图片；管理员可删任意图片
     ensure_owner_or_admin(db, current, record.upload_user_id, "图片")
+    # 级联删除的任务不会自动删标注图，先把这些任务结果的标注图文件一并清理
+    task_ids = db.scalars(select(DetectionTask.id).where(DetectionTask.image_id == record.id)).all()
+    if task_ids:
+        annotated_urls = db.scalars(
+            select(DetectionResult.annotated_image_url).where(
+                DetectionResult.task_id.in_(task_ids), DetectionResult.annotated_image_url.is_not(None)
+            )
+        ).all()
+        if annotated_urls:
+            delete_files_by_urls(annotated_urls)
     get_storage().delete(record.storage_path)
     db.delete(record)
     db.commit()

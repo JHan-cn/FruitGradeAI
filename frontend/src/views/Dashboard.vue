@@ -1,14 +1,12 @@
 <template>
   <div class="dashboard">
-    <el-row :gutter="14">
-      <el-col :xs="12" :sm="6" v-for="card in cards" :key="card.label">
-        <div class="stat-card">
-          <div class="label">{{ card.label }}</div>
-          <div class="value">{{ card.value }}</div>
-          <div class="hint">{{ card.hint }}</div>
-        </div>
-      </el-col>
-    </el-row>
+    <div class="stat-grid">
+      <div class="stat-card" v-for="card in cards" :key="card.label">
+        <div class="label">{{ card.label }}</div>
+        <div class="value">{{ card.value }}</div>
+        <div class="hint">{{ card.hint }}</div>
+      </div>
+    </div>
 
     <el-row :gutter="14" style="margin-top: 14px">
       <el-col :xs="24" :md="14">
@@ -23,17 +21,17 @@
       </el-col>
     </el-row>
 
-    <el-row :gutter="14" style="margin-top: 14px">
+    <el-row :gutter="14" class="row-stretch" style="margin-top: 14px">
       <el-col :xs="24" :md="10">
-        <el-card shadow="never" header="品种分布">
+        <el-card shadow="never" header="品种分布" class="card-fill">
           <div class="chart-scroll">
-            <div ref="fruitRef" class="chart"></div>
+            <div ref="fruitRef" class="chart chart-fruit" :style="{ height: fruitHeight }"></div>
           </div>
         </el-card>
       </el-col>
       <el-col :xs="24" :md="14">
-        <el-card shadow="never" header="最近检测">
-          <el-table :data="recent" size="small" v-loading="loading">
+        <el-card shadow="never" header="最近检测" class="card-fill">
+          <el-table :data="recent" size="small" class="recent-table" v-loading="loading">
             <el-table-column prop="task_no" label="任务号" width="170" />
             <el-table-column prop="status" label="状态" width="100">
               <template #default="{ row }">
@@ -70,11 +68,19 @@ const cards = computed(() => [
   { label: '图片总数', value: stats.value.total_images ?? 0, hint: `今日任务 ${stats.value.today_tasks ?? 0}` },
   { label: '检测任务', value: stats.value.total_tasks ?? 0, hint: `成功 ${stats.value.success_tasks ?? 0} / 失败 ${stats.value.failed_tasks ?? 0} / 未检出 ${stats.value.skipped_tasks ?? 0}` },
   { label: '平均得分', value: stats.value.avg_score ?? 0, hint: '四项加权综合分' },
-  { label: '平均耗时', value: `${Math.round(stats.value.avg_cost_ms ?? 0)} ms`, hint: '单图推理' }
+  { label: '平均耗时', value: `${Math.round(stats.value.avg_cost_ms ?? 0)} ms`, hint: '单图推理' },
+  { label: '人工纠错率', value: stats.value.correction_rate != null ? `${stats.value.correction_rate}%` : '-', hint: `已复核 ${stats.value.reviewed_count ?? 0} / 纠错 ${stats.value.corrected_count ?? 0}` }
 ])
 
 function statusText(status) {
-  return { PENDING: '排队中', PROCESSING: '处理中', SUCCESS: '成功', FAILED: '失败', CANCELLED: '已取消' }[status] || status
+  return {
+    PENDING: '排队中',
+    PROCESSING: '处理中',
+    SUCCESS: '成功',
+    FAILED: '失败',
+    SKIPPED: '未检出',
+    CANCELLED: '已取消'
+  }[status] || status || '-'
 }
 function statusType(status) {
   return { SUCCESS: 'success', FAILED: 'danger', PROCESSING: 'warning', PENDING: 'info', CANCELLED: 'info' }[status] || 'info'
@@ -210,7 +216,7 @@ function renderCharts() {
     const usedColors = new Set()
     const fruitColors = names.map((name) => resolveFruitColor(name, usedColors))
     chart.setOption({
-      grid: { left: 78, right: 44, top: 12, bottom: 24 },
+      grid: { left: 92, right: 48, top: 14, bottom: 26 },
       tooltip: {
         trigger: 'axis',
         axisPointer: { type: 'shadow' },
@@ -225,12 +231,13 @@ function renderCharts() {
         type: 'category',
         data: names,
         axisTick: { show: false },
-        axisLabel: { width: 68, overflow: 'truncate', color: '#4b5b52' }
+        axisLabel: { width: 84, overflow: 'truncate', color: '#4b5b52', fontSize: 12 }
       },
       series: [
         {
           type: 'bar',
-          barWidth: 16,
+          barWidth: '58%',
+          barMaxWidth: 18,
           data: values.map((count, index) => ({
             value: count,
             itemStyle: {
@@ -249,12 +256,14 @@ function renderCharts() {
 async function load() {
   loading.value = true
   try {
-    const [overviewRes, tasksRes] = await Promise.all([api.overview(), api.listTasks({ page: 1, page_size: 6 })])
+    const [overviewRes, tasksRes] = await Promise.all([api.overview(), api.listTasks({ page: 1, page_size: 16 })])
     stats.value = overviewRes.data || {}
     recent.value = tasksRes.data?.items || []
-    // 品种越多图表越高，外层容器限高滚动，避免条与标签被挤压
+    // 品种越多图表越高：每个品种固定 30px 行高（条 18px + 上下留 12px 空隙），
+    // 默认全展开不滚动；品种极多时再兜底滚动，避免卡片无限拉长
     const fruitCount = Object.keys(stats.value.fruit_distribution || {}).length
-    fruitHeight.value = `${Math.max(260, fruitCount * 30 + 34)}px`
+    const fruitPixel = Math.min(Math.max(260, fruitCount * 30 + 40), 1400)
+    fruitHeight.value = `${fruitPixel}px`
     await nextTick()
     renderCharts()
   } finally {
@@ -277,11 +286,51 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
+/* 左右两栏（品种分布 / 最近检测）等高，避免一栏高、一栏矮留出空白 */
+.row-stretch {
+  align-items: stretch;
+}
+.card-fill {
+  height: 100%;
+}
+/* 最近检测表格：在保持 small 紧凑间距的前提下把字号提到正文级别 */
+.recent-table {
+  font-size: 14px;
+}
+.recent-table :deep(.el-table__cell) {
+  font-size: 14px;
+}
+.recent-table :deep(.cell) {
+  font-size: 14px;
+  line-height: 22px;
+}
+.recent-table :deep(.el-tag) {
+  font-size: 13px;
+  height: 24px;
+  padding: 0 9px;
+}
+.stat-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 14px;
+}
+/* 中屏放下 5 列会挤，退化为 3 列；手机竖屏 2 列 */
+@media (max-width: 1280px) {
+  .stat-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@media (max-width: 720px) {
+  .stat-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
 .stat-card {
   background: #fff;
   border-radius: 10px;
   padding: 16px 18px;
   box-shadow: 0 1px 2px rgba(16, 40, 26, 0.06);
+  min-width: 0;
 }
 .stat-card .label {
   font-size: 13px;
@@ -301,7 +350,7 @@ onUnmounted(() => {
   height: 260px;
 }
 .chart-scroll {
-  max-height: 420px;
+  max-height: 1200px;
   overflow-y: auto;
   overflow-x: hidden;
 }

@@ -12,6 +12,7 @@
         <el-menu-item index="/dashboard"><el-icon><Odometer /></el-icon><span>仪表盘</span></el-menu-item>
         <el-menu-item index="/detect"><el-icon><Camera /></el-icon><span>智能检测</span></el-menu-item>
         <el-menu-item index="/records"><el-icon><Tickets /></el-icon><span>检测记录</span></el-menu-item>
+        <el-menu-item index="/logs"><el-icon><Document /></el-icon><span>操作日志</span></el-menu-item>
         <el-menu-item index="/fruits"><el-icon><Apple /></el-icon><span>水果品种</span></el-menu-item>
         <el-menu-item index="/rules"><el-icon><SetUp /></el-icon><span>分级规则</span></el-menu-item>
         <el-menu-item index="/models"><el-icon><Cpu /></el-icon><span>模型管理</span></el-menu-item>
@@ -35,7 +36,8 @@
             <template #dropdown>
               <el-dropdown-menu>
                 <el-dropdown-item disabled>{{ (store.roles || []).join(' / ') }}</el-dropdown-item>
-                <el-dropdown-item command="logout" divided>退出登录</el-dropdown-item>
+                <el-dropdown-item command="change-password" divided>修改密码</el-dropdown-item>
+                <el-dropdown-item command="logout">退出登录</el-dropdown-item>
               </el-dropdown-menu>
             </template>
           </el-dropdown>
@@ -84,6 +86,10 @@ onMounted(async () => {
 })
 
 async function onCommand(command) {
+  if (command === 'change-password') {
+    router.push('/change-password')
+    return
+  }
   if (command !== 'logout') return
   await ElMessageBox.confirm('确定退出登录？', '提示', { type: 'warning' })
   await store.logout()

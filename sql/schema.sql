@@ -21,12 +21,15 @@ CREATE TABLE IF NOT EXISTS sys_user (
     email           VARCHAR(100),
     phone           VARCHAR(20),
     status          SMALLINT     NOT NULL DEFAULT 1,          -- 1 启用 0 禁用
+    must_change_password SMALLINT NOT NULL DEFAULT 0,         -- 1=首次登录/管理员重置后必须先改密
     last_login_at   TIMESTAMPTZ,
     created_at      TIMESTAMPTZ  NOT NULL DEFAULT now(),
     updated_at      TIMESTAMPTZ  NOT NULL DEFAULT now()
 );
 COMMENT ON TABLE sys_user IS '系统用户';
 COMMENT ON COLUMN sys_user.status IS '1 启用，0 禁用';
+COMMENT ON COLUMN sys_user.must_change_password IS '1=下次使用前必须先修改密码';
+-- 已有库升级：ALTER TABLE sys_user ADD COLUMN IF NOT EXISTS must_change_password SMALLINT NOT NULL DEFAULT 0;
 
 CREATE INDEX IF NOT EXISTS idx_sys_user_status ON sys_user (status);
 

@@ -42,6 +42,8 @@ class Settings(BaseSettings):
 
     # 队列
     celery_enabled: bool = False
+    # 进程内推理并发上限：超出的任务在信号量上排队，排队期间状态保持 PENDING
+    max_concurrent_tasks: int = 2
     redis_url: str = "redis://localhost:6379/0"
 
     # AI 引擎

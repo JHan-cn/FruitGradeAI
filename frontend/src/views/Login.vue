@@ -49,8 +49,13 @@ async function submit() {
   loading.value = true
   try {
     await store.login(form.username, form.password)
-    ElMessage.success('登录成功')
-    router.push('/dashboard')
+    if (store.mustChangePassword) {
+      ElMessage.warning('账号需先修改密码，请设置新密码后继续使用')
+      router.push('/change-password')
+    } else {
+      ElMessage.success('登录成功')
+      router.push('/dashboard')
+    }
   } catch (e) {
     /* 错误提示由拦截器处理 */
   } finally {

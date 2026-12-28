@@ -2,14 +2,26 @@
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class ORMModel(BaseModel):
     model_config = ConfigDict(from_attributes=True)
+
+
+# 密码强度：8-64 位、同时包含字母和数字、不允许空白字符
+PASSWORD_RULE = "密码需 8-64 位，且同时包含字母和数字，不能含空格"
+_PASSWORD_RE = re.compile(r"^(?=.*[A-Za-z])(?=.*\d)\S{8,64}$")
+
+
+def check_password_strength(value: str) -> str:
+    if not _PASSWORD_RE.match(value or ""):
+        raise ValueError(PASSWORD_RULE)
+    return value
 
 
 # ---------- 认证 ----------
@@ -22,6 +34,7 @@ class UserBrief(ORMModel):
     id: int
     username: str
     real_name: str | None = None
+    must_change_password: bool = False
 
 
 class TokenResponse(BaseModel):
@@ -33,8 +46,22 @@ class TokenResponse(BaseModel):
 
 
 class ChangePasswordRequest(BaseModel):
-    old_password: str
-    new_password: str = Field(min_length=6, max_length=64)
+    old_password: str = Field(min_length=1, max_length=64)
+    new_password: str = Field(min_length=8, max_length=64)
+
+    @field_validator("new_password")
+    @classmethod
+    def _validate_new_password(cls, value: str) -> str:
+        return check_password_strength(value)
+
+
+class ResetPasswordRequest(BaseModel):
+    new_password: str = Field(min_length=8, max_length=64)
+
+    @field_validator("new_password")
+    @classmethod
+    def _validate_new_password(cls, value: str) -> str:
+        return check_password_strength(value)
 
 
 # ---------- 用户 ----------
@@ -45,17 +72,23 @@ class UserOut(ORMModel):
     email: str | None = None
     phone: str | None = None
     status: int = 1
+    must_change_password: bool = False
     last_login_at: datetime | None = None
     created_at: datetime | None = None
 
 
 class UserCreate(BaseModel):
     username: str = Field(min_length=2, max_length=50)
-    password: str = Field(min_length=6, max_length=64)
+    password: str = Field(min_length=8, max_length=64)
     real_name: str | None = None
     email: str | None = None
     phone: str | None = None
     role_codes: list[str] = Field(default_factory=lambda: ["OPERATOR"])
+
+    @field_validator("password")
+    @classmethod
+    def _validate_password(cls, value: str) -> str:
+        return check_password_strength(value)
 
 
 class UserUpdate(BaseModel):
@@ -216,7 +249,26 @@ class ResultOut(ORMModel):
     defect_info: dict = Field(default_factory=dict)
     grading_detail: dict = Field(default_factory=dict)
     annotated_image_url: str | None = None
+    # ---- 人工复核信息 ----
+    reviewed_grade: str | None = None
+    reviewed_fruit_name: str | None = None
+    reviewed_fruit_code: str | None = None
+    review_reason: str | None = None
+    reviewed_by: int | None = None
+    reviewed_at: datetime | None = None
     created_at: datetime | None = None
+
+
+class ResultReviewRequest(BaseModel):
+    """人工复核/纠错请求：可改等级与品种，并记录原因。
+
+    字段缺省（None）表示保持原值；允许提交与机器结果相同的值表示“复核确认”。
+    """
+
+    reviewed_grade: str | None = Field(None, description="复核后等级，如 特级/一级/二级/三级")
+    reviewed_fruit_name: str | None = Field(None, max_length=50, description="复核后品种名称")
+    reviewed_fruit_code: str | None = Field(None, max_length=32, description="复核后品种编码")
+    review_reason: str | None = Field(None, max_length=500, description="复核原因或备注")
 
 
 class TaskDetailOut(TaskOut):
